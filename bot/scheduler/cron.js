@@ -1,5 +1,6 @@
 import cron from 'node-cron';
 import User from '../../lib/models/User.js';
+import Trade from '../../lib/models/Trade.js';
 import { runBotForUser } from '../engine/bot.js';
 
 // How many users to process simultaneously.
@@ -16,10 +17,10 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-async function runBatch(users) {
+async function runBatch(users, opts = {}) {
   return Promise.all(
     users.map(user =>
-      withTimeout(runBotForUser(user), USER_TIMEOUT).catch(err => {
+      withTimeout(runBotForUser(user, opts), USER_TIMEOUT).catch(err => {
         console.error(`[Cron] User ${user._id} error: ${err.message}`);
       })
     )
@@ -36,6 +37,13 @@ async function tick() {
 
   try {
     const users = await User.find({ botActive: true, status: 'active' });
+    // Users whose bot is stopped but who set a protection stop: enforce only that.
+    const activeIds = new Set(users.map(u => String(u._id)));
+    const protectedIds = (await Trade.distinct('userId', { status: 'open', forceStop: true })).filter(id => !activeIds.has(String(id)));
+    const idle = protectedIds.length ? await User.find({ _id: { $in: protectedIds } }) : [];
+    for (let i = 0; i < idle.length; i += CONCURRENCY) await runBatch(idle.slice(i, i + CONCURRENCY), { exitsOnly: true });
+    if (idle.length) console.log(`[Cron] Protection stops checked for ${idle.length} stopped bot(s)`);
+
     if (!users.length) {
       console.log('[Cron] No active bots');
       return;

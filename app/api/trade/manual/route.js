@@ -4,10 +4,12 @@ import { authOptions } from '@/lib/auth';
 import { connectDB } from '@/lib/db';
 import ApiKey from '@/lib/models/ApiKey';
 import Trade from '@/lib/models/Trade';
+import { applyWalletFee, isWalletTrade } from '@/lib/walletFee';
 import User from '@/lib/models/User';
 import { decrypt } from '@/lib/encryption';
 import { getExchange } from '@/bot/services/exchange';
 import { virtualKindOf, virtualKey, tradeScope } from '@/bot/services/demo';
+import { applyCommission } from '@/bot/engine/executor';
 
 export async function POST(req) {
   const session = await getServerSession(authOptions);
@@ -66,6 +68,9 @@ export async function POST(req) {
         order = await placeMarketSell(apiKey, apiSecret, symbol, openTrade.qty, isTestnet);
         const profit = parseFloat(((order.price - openTrade.price) * openTrade.qty).toFixed(6));
         await Trade.findByIdAndUpdate(openTrade._id, { status: 'closed', closedAt: new Date(), profit });
+        // Same 15% as every other close: live → Asset Balance commission (+MLM), wallet → wallet fee.
+        if (!demo && profit > 0) await applyCommission(user._id, openTrade._id, profit);
+        if (isWalletTrade(openTrade)) await applyWalletFee(user._id, openTrade, profit);
       }
     }
 

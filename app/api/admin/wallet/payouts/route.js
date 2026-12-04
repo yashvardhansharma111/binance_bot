@@ -37,7 +37,7 @@ export async function GET(req) {
     const k = String(r.userId?._id);
     return { ...r, history: {
       credited: A[k]?.totalCredited || 0, debited: A[k]?.totalDebited || 0, walletUsdt: A[k]?.usdt || 0,
-      trades: T[k]?.trades || 0, tradingPnl: T[k]?.pnl || 0, paidBefore: PD[k]?.paid || 0,
+      trades: T[k]?.trades || 0, tradingPnl: T[k]?.pnl || 0, paidBefore: PD[k]?.paid || 0, fees: A[k]?.totalFees || 0,
     } };
   });
   return NextResponse.json({ payouts });

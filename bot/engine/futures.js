@@ -16,6 +16,7 @@ import { calculateIndicators, detectSignal, checkMacroTrend } from '../services/
 import { getSentiment } from '../services/sentiment.js';
 import { recordTrade } from './risk.js';
 import { applyCommission } from './executor.js';
+import { applyWalletFee } from '../../lib/walletFee.js';
 import Trade from '../../lib/models/Trade.js';
 import User from '../../lib/models/User.js';
 import { sendTradeEmail } from '../../lib/mail.js';
@@ -103,6 +104,7 @@ async function settle(ctx, trade, exitPrice, qty, reason, orderId) {
 
   await recordTrade(userId);
   if (profit > 0 && !ctx.demo) await applyCommission(userId, closed._id, profit);
+  if (profit > 0 && ctx.demo && (trade.virtualAccount ?? ctx.kind) === 'wallet') await applyWalletFee(userId, closed, profit);
 
   const roi = trade.margin ? ` (${((profit / trade.margin) * 100).toFixed(1)}% on margin)` : '';
   await log(userId, profit >= 0 ? 'info' : 'warn',

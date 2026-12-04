@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth';
 import { connectDB } from '@/lib/db';
 import ApiKey from '@/lib/models/ApiKey';
 import Trade from '@/lib/models/Trade';
+import { applyWalletFee, isWalletTrade } from '@/lib/walletFee';
 import User from '@/lib/models/User';
 import Commission from '@/lib/models/Commission';
 import { decrypt } from '@/lib/encryption';
@@ -140,6 +141,7 @@ export async function POST(req) {
   }, { new: true });
 
   if (!demo) await applyCommission(user, closedTrade._id, profit);
+  else if (isWalletTrade(trade)) await applyWalletFee(user._id, closedTrade, profit);
 
   try {
     const { sendPush } = await import('@/lib/fcm.js');

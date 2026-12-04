@@ -72,7 +72,11 @@ async function log(userId, level, message, data = null) {
   await BotLog.create({ userId, level, message, data }).catch(() => {});
 }
 
-export async function runBotForUser(user) {
+/**
+ * opts.exitsOnly — bot is stopped but the user set a protection stop: only enforce
+ * protection stops (lib/positionHealth.js), change nothing else.
+ */
+export async function runBotForUser(user, opts = {}) {
   const userId = user._id;
 
   // Stamp heartbeat first so bot monitor knows the process is alive
@@ -150,7 +154,7 @@ export async function runBotForUser(user) {
       }
 
       // Repair missing SL/TP on old trades — only set SL if useStopLoss is on
-      if (!openTrade.takeProfit || (!openTrade.stopLoss && settings.useStopLoss !== false)) {
+      if (!opts.exitsOnly && (!openTrade.takeProfit || (!openTrade.stopLoss && settings.useStopLoss !== false))) {
         const { stopLossPercent, takeProfitPercent } = symCfg(settings, openTrade.symbol);
         const sl = settings.useStopLoss !== false
           ? parseFloat((openTrade.price * (1 - stopLossPercent / 100)).toFixed(6))
@@ -169,6 +173,15 @@ export async function runBotForUser(user) {
         await log(userId, 'warn', `[${openTrade.symbol}] Price fetch returned $0 — skipping exit checks this tick`);
         continue;
       }
+
+      // Protection stop the user chose on the dashboard: enforced even when the account's
+      // stop-loss setting is OFF, and even when the bot is stopped (opts.exitsOnly).
+      if (openTrade.forceStop && openTrade.stopLoss && tradePrice <= openTrade.stopLoss) {
+        await log(userId, 'warn', `🛡️ [${openTrade.symbol}] Protection stop hit @ $${tradePrice} (stop $${openTrade.stopLoss}) — selling`);
+        await closePosition(userId, apiKey, apiSecret, openTrade, `Protection stop @ $${tradePrice}`, isTestnet, exchangeName);
+        continue;
+      }
+      if (opts.exitsOnly) continue;
 
       /* ── Hard max-loss circuit breaker ───────────────────────────────────
          Runs BEFORE every other exit rule and ignores useStopLoss.
@@ -274,6 +287,8 @@ export async function runBotForUser(user) {
         `Holding ${openTrade.symbol} @ $${openTrade.price} for ${holdMins.toFixed(0)}m | Now: $${tradePrice} | SL:$${openTrade.stopLoss} TP:$${openTrade.takeProfit}`
       );
     }
+
+    if (opts.exitsOnly) return;
 
     // 3a. Smart Auto positions — trailing stop, every tick, even after Smart Auto is switched off.
     const sctx = { user, userId, settings, apiKey, apiSecret, isTestnet, exchangeName, scope, svc, log, demo };

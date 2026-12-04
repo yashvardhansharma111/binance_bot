@@ -9,6 +9,7 @@ import {
   Zap, AlertTriangle, LogOut,
 } from 'lucide-react';
 import SymbolSearch from '@/components/SymbolSearch';
+import ProtectPositionsCard from '@/components/ProtectPositionsCard';
 import { fetchLivePrices, priceKey, unrealized, sideBadge, marketBadge } from '@/lib/tradeDisplay';
 import { motion } from 'motion/react';
 
@@ -622,6 +623,9 @@ export default function DashboardPage() {
           <span className="text-xs text-amber-600 font-semibold shrink-0">Add now →</span>
         </a>
       )}
+
+      {/* Open positions without a working stop-loss — the user decides */}
+      <ProtectPositionsCard />
 
       {/* Stats */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 mb-5">

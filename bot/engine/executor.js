@@ -6,6 +6,7 @@ import User from '../../lib/models/User.js';
 import Commission from '../../lib/models/Commission.js';
 import BotLog from '../../lib/models/BotLog.js';
 import { sendTradeEmail } from '../../lib/mail.js';
+import { applyWalletFee } from '../../lib/walletFee.js';
 import { getReferralChain, TRADE_PLATFORM_RATE, TRADE_MLM_RATES } from '../../lib/mlm.js';
 
 const TOTAL_COMMISSION_RATE = 15; // 15% of profit — never changes
@@ -179,10 +180,12 @@ export async function closePosition(userId, apiKey, apiSecret, openTrade, reason
   if (profit > 0 && !demo) {
     await applyCommission(userId, closedTrade._id, profit);
   }
+  // Wallet (admin credits): 15% of profit from the wallet balance.
+  const walletFee = virtualAccount === 'wallet' ? await applyWalletFee(userId, closedTrade, profit) : 0;
 
   const commissionNote = profit > 0 && !demo
     ? ` | Commission: ${TOTAL_COMMISSION_RATE}% = $${(profit * TOTAL_COMMISSION_RATE / 100).toFixed(4)}`
-    : '';
+    : walletFee > 0 ? ` | Wallet fee: 15% = $${walletFee.toFixed(4)}` : '';
 
   await log(userId, profit >= 0 ? 'info' : 'warn',
     `${profit >= 0 ? '✅' : '❌'} SELL @ $${order.price} | P&L: ${profit >= 0 ? '+' : ''}$${profit}${commissionNote}`

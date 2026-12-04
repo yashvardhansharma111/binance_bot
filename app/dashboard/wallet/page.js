@@ -131,7 +131,7 @@ export default function WalletPage() {
             <Wallet size={20} className="text-violet-500" /> Wallet
           </h1>
           <p className="mt-0.5 text-xs text-slate-500 lg:text-sm">
-            Trading credits added by the admin · real market prices · withdraw to your Asset Balance with admin approval
+            Trading credits added by the admin · real market prices · 15% platform fee on profits · withdraw to your Asset Balance with admin approval
           </p>
         </div>
         <button onClick={load} className="btn-outline flex items-center gap-2 px-3 py-2 text-sm">
@@ -184,7 +184,7 @@ export default function WalletPage() {
             <Stat label="TrickyX Wallet Balance" value={money(d.usdt)} sub="available to trade" Icon={Coins} />
             <Stat label="Equity" value={money(d.equity)} sub={`${d.openTrades} open position${d.openTrades === 1 ? '' : 's'}`} Icon={Wallet} />
             <Stat label="Profit / loss" value={`${up ? '+' : '−'}${money(Math.abs(d.pnl))}`}
-              sub={`${up ? '+' : ''}${d.pnlPct.toFixed(2)}% on credits`} tone={up ? 'text-emerald-600' : 'text-red-500'}
+              sub={`${up ? '+' : ''}${d.pnlPct.toFixed(2)}% on credits${d.totalFees ? ` · after ${money(d.totalFees)} fees` : ''}`} tone={up ? 'text-emerald-600' : 'text-red-500'}
               Icon={up ? TrendingUp : TrendingDown} />
             <Stat label="Credits received" value={money(d.totalCredited)}
               sub={d.totalDebited ? `${money(d.totalDebited)} deducted` : `${d.closedTrades} closed trade${d.closedTrades === 1 ? '' : 's'}`} Icon={Gift} />

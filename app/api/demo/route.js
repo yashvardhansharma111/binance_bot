@@ -4,8 +4,10 @@ import { authOptions } from '@/lib/auth';
 import { connectDB } from '@/lib/db';
 import User from '@/lib/models/User';
 import Trade from '@/lib/models/Trade';
+import { applyWalletFee, isWalletTrade } from '@/lib/walletFee';
 import DemoAccount, { DEMO_START_USDT } from '@/lib/models/DemoAccount';
 import WalletTransaction from '@/lib/models/WalletTransaction';
+import WalletPayout from '@/lib/models/WalletPayout';
 import {
   getVirtualAccount, placeMarketSell, settleDemoFutures, virtualKey, virtualKindOf, virtualScope, tradeKind,
 } from '@/bot/services/demo';
@@ -62,8 +64,14 @@ async function accountSummary(userId, kind) {
   }
 
   const equity = acct.usdt + holdingsValue + futuresValue;
-  // Demo P&L is against its starting balance; wallet P&L is against net admin credits.
-  const base = kind === 'wallet' ? (acct.totalCredited || 0) - (acct.totalDebited || 0) : acct.startingBalance;
+  // Demo P&L is against its starting balance; wallet P&L is against net credits minus
+  // what has left the wallet as withdrawals (approved or still held), so a withdrawal
+  // does not show up as a trading loss. Platform fees DO lower P&L — they are a cost.
+  let base = acct.startingBalance;
+  if (kind === 'wallet') {
+    const [held] = await WalletPayout.aggregate([{ $match: { userId: acct.userId, status: 'pending' } }, { $group: { _id: null, sum: { $sum: '$amount' } } }]);
+    base = (acct.totalCredited || 0) - (acct.totalDebited || 0) - (acct.totalPaidOut || 0) - (held?.sum || 0);
+  }
   const wins = closed.filter(t => (t.profit || 0) > 0).length;
   return {
     kind, usdt: acct.usdt, holdings, equity,
@@ -73,7 +81,8 @@ async function accountSummary(userId, kind) {
     openTrades: open.length,
     closedTrades: closed.length,
     winRate: closed.length ? (wins / closed.length) * 100 : null,
-    ...(kind === 'wallet' ? { totalCredited: acct.totalCredited || 0, totalDebited: acct.totalDebited || 0 } : { resetAt: acct.resetAt }),
+    ...(kind === 'wallet' ? { totalCredited: acct.totalCredited || 0, totalDebited: acct.totalDebited || 0,
+      totalPaidOut: acct.totalPaidOut || 0, totalFees: acct.totalFees || 0 } : { resetAt: acct.resetAt }),
   };
 }
 
@@ -112,6 +121,7 @@ async function closeVirtualPositions(user, kind, label) {
       $set: { status: 'closed', closedAt: new Date(), profit: parseFloat(profit.toFixed(6)),
         reason: `${t.reason || ''} | EXIT:Closed when switching to ${label} @ $${exit}` },
     });
+    if (isWalletTrade(t)) await applyWalletFee(user._id, t, profit);
   }
   return open.length;
 }
@@ -125,11 +135,11 @@ export async function GET(req) {
     const [acct, credits, trades] = await Promise.all([
       accountSummary(user._id, 'wallet'),
       WalletTransaction.find({ userId: user._id }).sort({ createdAt: -1 }).limit(50)
-        .select('amount balanceAfter note createdAt').lean(),
+        .select('amount balanceAfter note source createdAt').lean(),
       Trade.find({ userId: user._id, ...virtualScope('wallet') }).sort({ createdAt: -1 }).limit(30)
         .select('symbol side market positionSide leverage price qty total profit status source reason createdAt closedAt').lean(),
     ]);
-    return NextResponse.json({ mode: user.tradingAccount || 'live', botActive: user.botActive, ...acct, credits, trades });
+    return NextResponse.json({ mode: user.tradingAccount || 'live', botActive: user.botActive, assetBalance: user.assetBalance ?? 0, ...acct, credits, trades });
   }
   return NextResponse.json(await summary(user));
 }

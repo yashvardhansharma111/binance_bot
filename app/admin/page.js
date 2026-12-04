@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState, Fragment } from 'react';
+import BotHealthCard from '@/components/admin/BotHealthCard';
 import {
   Users, Bot, ShieldCheck, TrendingUp, RefreshCw, UserX, UserCheck,
   Settings, DollarSign, Percent, Star, CreditCard, Activity, Ticket,
@@ -602,6 +603,9 @@ export default function AdminPage() {
             <StatCard label="Blocked Users"  value={stats?.blockedUsers} icon={UserX}    iconBg="#fef2f2" iconColor="#dc2626" />
           </div>
 
+          {/* Unsafe settings + positions without a working stop */}
+          {isAdmin && <BotHealthCard />}
+
           {/* Wallet withdrawal requests — every one is real money from the platform, so it needs an admin decision */}
           {isAdmin && (
             <div className="card glow-border mb-6 p-5">
@@ -629,6 +633,7 @@ export default function AdminPage() {
                             <span>Trading P&amp;L <strong className={`font-mono ${p.history.tradingPnl >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
                               {p.history.tradingPnl >= 0 ? '+' : '−'}${Math.abs(p.history.tradingPnl).toFixed(2)}</strong></span>
                             <span>Left in wallet <strong className="font-mono text-slate-700">${p.history.walletUsdt.toFixed(2)}</strong></span>
+                            {p.history.fees > 0 && <span>Fees paid <strong className="font-mono text-slate-700">${p.history.fees.toFixed(2)}</strong></span>}
                             {p.history.paidBefore > 0 && <span>Withdrawn before <strong className="font-mono text-slate-700">${p.history.paidBefore.toFixed(2)}</strong></span>}
                             {p.history.trades === 0 && <span className="font-semibold text-amber-600">⚠ no trades — credits only</span>}
                           </div>
