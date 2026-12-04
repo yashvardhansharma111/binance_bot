@@ -18,6 +18,8 @@ import { canTrade, calcTradeAmount, checkExitConditions } from './risk.js';
 import { openPosition, closePosition } from './executor.js';
 import { manageFuturesPositions, runFuturesEntries } from './futures.js';
 import { spotEnabled, futuresConfig, futuresView, riskRewardError } from '../../lib/marketSettings.js';
+import { smartOn } from '../../lib/smartAuto.js';
+import { manageSmartTrades, runSmartEntries } from './smartTrend.js';
 import { runChecklist, checklistIndicators, checklistSummary } from './checklist.js';
 import { demoFuturesVenue, tradeScope, virtualKindOf, virtualKey } from '../services/demo.js';
 import { liveFuturesVenue } from '../services/binanceFutures.js';
@@ -133,7 +135,7 @@ export async function runBotForUser(user) {
     //    regardless of subscription or balance status.
     // Use $ne:'manual' (not source:'bot') so legacy trades without the source field
     // are still managed — $ne matches missing fields, strict equality does not.
-    const openTrades = await Trade.find({ userId, status: 'open', side: 'BUY', source: { $ne: 'manual' }, market: { $ne: 'futures' }, ...scope });
+    const openTrades = await Trade.find({ userId, status: 'open', side: 'BUY', source: { $ne: 'manual' }, market: { $ne: 'futures' }, strategy: { $ne: 'smart-trend' }, ...scope });
 
     for (const openTrade of openTrades) {
       // Ghost trade guard — order was never filled (qty=0 or price=0)
@@ -273,6 +275,11 @@ export async function runBotForUser(user) {
       );
     }
 
+    // 3a. Smart Auto positions — trailing stop, every tick, even after Smart Auto is switched off.
+    const sctx = { user, userId, settings, apiKey, apiSecret, isTestnet, exchangeName, scope, svc, log, demo };
+    try { await manageSmartTrades(sctx); }
+    catch (e) { await log(userId, 'error', `Smart Auto management failed: ${e.message}`); }
+
     // 3b. Futures positions — managed every tick whatever the current mode.
     const fut  = demo ? demoFuturesVenue(userId, vkind) : liveFuturesVenue(apiKey, apiSecret, isTestnet);
     // Futures runs on its own config (lib/marketSettings.js), alongside spot.
@@ -281,6 +288,16 @@ export async function runBotForUser(user) {
       await manageFuturesPositions(fctx);
     } catch (e) {
       await log(userId, 'error', `Futures position management failed: ${e.message}`);
+    }
+
+    // Smart Auto replaces the manual spot + futures entries while it is on.
+    if (smartOn(settings)) {
+      const subOk = demo || (user.subscriptionExpiry && new Date(user.subscriptionExpiry) > new Date());
+      const block = !subOk ? 'no active subscription'
+        : (!demo && (user.assetBalance ?? 0) < 10) ? `asset balance $${(user.assetBalance ?? 0).toFixed(2)} is below $10` : null;
+      try { await runSmartEntries({ ...sctx, block }); }
+      catch (e) { await log(userId, 'error', `Smart Auto entries failed: ${e.message}`); }
+      return;
     }
 
     // 4. Gate new entries — subscription and balance checks only block opening new trades,

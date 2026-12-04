@@ -21,6 +21,7 @@ export async function getCandles(symbol, interval = '5m', limit = 100) {
     timeout: 20000,
   });
   return data.map(c => ({
+    t: c[0],                                   // open time (ms) — tells a closed candle from the forming one
     open: parseFloat(c[1]), high: parseFloat(c[2]),
     low:  parseFloat(c[3]), close: parseFloat(c[4]),
     volume: parseFloat(c[5]),

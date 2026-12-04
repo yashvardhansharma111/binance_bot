@@ -6,6 +6,7 @@ import BotSettings from '@/lib/models/BotSettings';
 import User from '@/lib/models/User';
 import { maxFuturesStopLoss, MAX_FUTURES_LEVERAGE } from '@/bot/services/binanceFutures';
 import { spotEnabled, futuresConfig, TIMEFRAMES, riskRewardError } from '@/lib/marketSettings';
+import { SMART_RISKS, SMART_MIN_CAPITAL } from '@/lib/smartAuto';
 
 /** Settings JSON with the split config resolved, so the UI always gets spotEnabled + a full futures object. */
 function present(doc) {
@@ -26,7 +27,7 @@ export async function GET() {
 const bad = (error) => NextResponse.json({ error }, { status: 400 });
 
 /** Validate + normalise the futures config. Returns { value } or { error }. */
-function validateFutures(input, current) {
+function validateFutures(input, current, skipRiskRule = false) {
   const f = { ...current, ...(input || {}) };
   const num = (v) => Number(v);
   f.enabled = !!f.enabled;
@@ -46,7 +47,7 @@ function validateFutures(input, current) {
     return { error: `Futures at ${f.leverage}x: stop loss must be 0.1%–${maxSl}% so it triggers before liquidation. Lower the stop loss or the leverage.` };
   f.takeProfitPercent = num(f.takeProfitPercent);
   if (!(f.takeProfitPercent >= 0.1 && f.takeProfitPercent <= 100)) return { error: 'Futures take profit must be 0.1%–100%' };
-  const rr = riskRewardError(f.stopLossPercent, f.takeProfitPercent, 'Futures stop loss');
+  const rr = skipRiskRule ? null : riskRewardError(f.stopLossPercent, f.takeProfitPercent, 'Futures stop loss');
   if (rr) return { error: rr };
   f.trailingStopPercent = num(f.trailingStopPercent) || 0;
   if (f.trailingStopPercent < 0 || f.trailingStopPercent > 20) return { error: 'Futures trailing stop must be 0–20%' };
@@ -112,10 +113,24 @@ export async function PUT(req) {
   const user = await User.findOne({ email: session.user.email });
   const current = (await BotSettings.findOne({ userId: user._id }).lean()) || {};
 
+  // Smart Auto: risk level + amount only; the engine decides the rest (lib/smartAuto.js).
+  if (body.smart !== undefined) {
+    const sm = body.smart || {};
+    const risk = sm.risk ?? current.smart?.risk ?? 'balanced';
+    const capital = Number(sm.capital ?? current.smart?.capital ?? 500);
+    if (!SMART_RISKS.includes(risk)) return bad('Smart Auto risk must be safe, balanced or aggressive');
+    if (!(capital >= SMART_MIN_CAPITAL && capital <= 100000)) return bad(`Smart Auto amount must be $${SMART_MIN_CAPITAL}–$100,000`);
+    update['smart.enabled'] = !!sm.enabled;
+    update['smart.risk'] = risk;
+    update['smart.capital'] = Math.round(capital * 100) / 100;
+  }
+  // While Smart Auto runs the manual values are not used — do not block saving them.
+  const smartAfter = body.smart !== undefined ? !!body.smart?.enabled : current.smart?.enabled === true;
+
   // Spot stop loss vs take profit (incl. per-symbol overrides), unless the stop loss is switched off.
   const spotTouched = ['stopLossPercent', 'takeProfitPercent', 'symbolConfigs', 'useStopLoss'].some(k => update[k] !== undefined);
   const merged = { ...current, ...update };
-  if (spotTouched && merged.useStopLoss !== false) {
+  if (!smartAfter && spotTouched && merged.useStopLoss !== false) {
     const sl = merged.stopLossPercent ?? 2, tp = merged.takeProfitPercent ?? 4;
     const err = riskRewardError(sl, tp, 'Spot stop loss');
     if (err) return bad(err);
@@ -126,7 +141,7 @@ export async function PUT(req) {
   }
 
   if (body.futures !== undefined) {
-    const r = validateFutures(body.futures, futuresConfig(current));
+    const r = validateFutures(body.futures, futuresConfig(current), smartAfter);
     if (r.error) return bad(r.error);
     update.futures = r.value;
     // Freeze the spot switch the first time the split config is saved.

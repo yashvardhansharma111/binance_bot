@@ -23,7 +23,23 @@ export const RSI_DEFAULTS = {
   fee: 0.001,                    // Binance spot taker 0.1% per side
   startEquity: 10_000,
   checklistMinPass: 0,           // 0 = off; otherwise require this many of the 10 pre-trade checks
+  // Smart Auto options (all off by default → the current bot, unchanged)
+  signalSeries: null,            // { sym: closed candles of the signal timeframe } — e.g. 15m; null = use the 5m tick series
+  signalMs: 0,
+  atrMult: 0,                    // > 0: stop = ATR(14)% × atrMult (clamped slMin..slMax), take profit = stop × rr
+  rr: 2, slMin: 0.8, slMax: 5,
+  riskPct: 0,                    // > 0: position size so a stop-out loses riskPct% of equity
+  maxOpenTotal: 0,               // > 0: cap on open positions across all symbols
+  dailyLossPct: 0,               // > 0: no new entries for the rest of the UTC day once realised loss hits this % of equity
+  name: null,
 };
+
+function atrPct(c, p = 14) {
+  let a = 0;
+  const n = c.length;
+  for (let i = n - p; i < n; i++) a += Math.max(c[i].high - c[i].low, Math.abs(c[i].high - c[i - 1].close), Math.abs(c[i].low - c[i - 1].close));
+  return (a / p / c[n - 1].close) * 100;
+}
 
 export function simulateRsiBot(series, symbols, o = {}) {
   o = { ...RSI_DEFAULTS, ...o };
@@ -42,6 +58,13 @@ export function simulateRsiBot(series, symbols, o = {}) {
   const trades = [];
   const equity = [];
   let realized = 0, fees = 0, lastTradeAt = null, dailyDate = null, dailyCount = 0;
+  let lossDay = null, dayPnl = 0, dayStartEq = o.startEquity;
+  const SIG = o.signalSeries ? Object.fromEntries(symbols.map(s => [s, { c: o.signalSeries[s], at: new Map(o.signalSeries[s].map((x, j) => [x.t, j])) }])) : null;
+  // Closed signal-timeframe window at tick t (no look-ahead: the bucket containing t is still forming).
+  const sigWindow = (sym, t) => {
+    const j = SIG[sym].at.get(Math.floor(t / o.signalMs) * o.signalMs);
+    return j === undefined || j < 120 ? null : SIG[sym].c.slice(j - 120, j);
+  };
 
   const recordTrade = (t) => {
     const d = new Date(t).toISOString().slice(0, 10);
@@ -52,6 +75,9 @@ export function simulateRsiBot(series, symbols, o = {}) {
     const gross = (price - pos.entry) * pos.qty;
     const fee = price * pos.qty * o.fee;
     fees += fee; realized += gross - fee;
+    const dd = new Date(t).toISOString().slice(0, 10);
+    if (lossDay !== dd) { lossDay = dd; dayPnl = 0; dayStartEq = o.startEquity + realized - (gross - fee); }
+    dayPnl += gross - pos.entryFee - fee;
     trades.push({ symbol: sym, side: 'LONG', entryT: pos.t, exitT: t, entry: pos.entry, exit: price, qty: pos.qty,
       pnl: gross - pos.entryFee - fee, fees: pos.entryFee + fee, reason });
     lastCloses[sym].push({ profit: gross, t });
@@ -82,8 +108,11 @@ export function simulateRsiBot(series, symbols, o = {}) {
       const price = c[i].close;
       const mine = open[sym];
 
+      const win = SIG ? sigWindow(sym, t) : null;
+      if (SIG && !win) continue;
+      const ind = () => (SIG ? calculateIndicators(win) : indAt(sym, i));
       if (mine.length >= o.maxConcurrentTrades) {
-        const sig = detectSignal(indAt(sym, i), false, true);
+        const sig = detectSignal(ind(), false, true);
         if (sig === 'SELL') for (const pos of [...mine]) if (t - pos.t >= 15 * 60_000) closeTrade(sym, pos, price, t, 'SELL signal');
         continue;
       }
@@ -108,7 +137,10 @@ export function simulateRsiBot(series, symbols, o = {}) {
         if (((lowest - price) / lowest) * 100 < o.minEntryGapPct) continue;
       }
 
-      const sig = detectSignal(indAt(sym, i), false, true);
+      if (o.dailyLossPct > 0 && lossDay === new Date(t).toISOString().slice(0, 10) && dayPnl <= -dayStartEq * o.dailyLossPct / 100) continue;
+      if (o.maxOpenTotal > 0 && symbols.reduce((n, s) => n + open[s].length, 0) >= o.maxOpenTotal) continue;
+
+      const sig = detectSignal(ind(), false, true);
       if (sig !== 'BUY') continue;
 
       if (o.checklistMinPass > 0) {
@@ -134,13 +166,24 @@ export function simulateRsiBot(series, symbols, o = {}) {
       if (lastTradeAt !== null && t - lastTradeAt < o.cooldownMinutes * 60_000) continue;
       const d = new Date(t).toISOString().slice(0, 10);
       if (dailyDate === d && dailyCount >= o.maxDailyTrades) continue;
-      if ((open[o.legacySymbol]?.length || 0) >= o.maxConcurrentTrades) continue;
+      if (!o.maxOpenTotal && (open[o.legacySymbol]?.length || 0) >= o.maxConcurrentTrades) continue;
 
-      const qty = o.tradeUSDT / price;
-      const entryFee = o.tradeUSDT * o.fee;
+      let slPct = o.stopLossPercent, tpPct = o.takeProfitPercent;
+      if (o.atrMult > 0) {
+        slPct = Math.min(o.slMax, Math.max(o.slMin, atrPct(SIG ? win : c.slice(i - 119, i + 1)) * o.atrMult));
+        tpPct = slPct * o.rr;
+      }
+      let usdt = o.tradeUSDT;
+      if (o.riskPct > 0) {
+        const eqNow = o.startEquity + realized;
+        usdt = (eqNow * o.riskPct / 100) / (slPct / 100);
+        if (o.maxOpenTotal > 0) usdt = Math.min(usdt, eqNow / o.maxOpenTotal);
+      }
+      const qty = usdt / price;
+      const entryFee = usdt * o.fee;
       fees += entryFee; realized -= entryFee;
       mine.push({ entry: price, qty, t, entryFee,
-        sl: price * (1 - o.stopLossPercent / 100), tp: price * (1 + o.takeProfitPercent / 100) });
+        sl: price * (1 - slPct / 100), tp: price * (1 + tpPct / 100) });
       recordTrade(t);
     }
 
@@ -152,7 +195,7 @@ export function simulateRsiBot(series, symbols, o = {}) {
   }
 
   const openAtEnd = symbols.reduce((n, s) => n + open[s].length, 0);
-  return { name: o.checklistMinPass ? `RSI bot + checklist ${o.checklistMinPass}/10` : 'RSI bot (current, 5m spot)', trades, equity, fees, funding: 0, openAtEnd, startEquity: o.startEquity };
+  return { name: o.name || (o.checklistMinPass ? `RSI bot + checklist ${o.checklistMinPass}/10` : 'RSI bot (current, 5m spot)'), trades, equity, fees, funding: 0, openAtEnd, startEquity: o.startEquity };
 }
 
 /* ═════════════════════════ trend following ═════════════════════════ */
@@ -202,6 +245,15 @@ export function simulateTrend(series4h, symbols, funding = {}, o = {}) {
       fund: (funding[sym] || []).slice().sort((a, b) => a.t - b.t), fi: 0 };
   }
   const timeline = [...new Set(symbols.flatMap(s => series4h[s].map(x => x.t)))].sort((a, b) => a - b);
+
+  // Market regime (o.regime = { series, ema }): longs only while BTC closes above its EMA,
+  // shorts only while below. Uses the last CLOSED regime bar at or before t.
+  let regimeAt = null;
+  if (o.regime) {
+    const rc = o.regime.series, re = ema(rc.map(x => x.close), o.regime.ema);
+    const rIdx = new Map(rc.map((x, i) => [x.t, i]));
+    regimeAt = (t) => { const i = rIdx.get(t); return i == null || re[i] == null ? null : rc[i].close > re[i] ? 'UP' : 'DOWN'; };
+  }
 
   const pos = {};            // sym → position
   const pending = {};        // sym → 'LONG' | 'SHORT' (enter at next open)
@@ -284,15 +336,16 @@ export function simulateTrend(series4h, symbols, funding = {}, o = {}) {
       // 5. signal on this close → enter next bar
       const { ef, es, dh, dl } = S[sym];
       if (t >= o.tradeFrom && !pos[sym] && ef[i] != null && es[i] != null && dh[i] != null) {
-        if (bar.close > dh[i] && ef[i] > es[i]) pending[sym] = 'LONG';
-        else if (futures && bar.close < dl[i] && ef[i] < es[i]) pending[sym] = 'SHORT';
+        const reg = regimeAt ? regimeAt(t) : null;
+        if (bar.close > dh[i] && ef[i] > es[i] && (!regimeAt || reg === 'UP')) pending[sym] = 'LONG';
+        else if (futures && bar.close < dl[i] && ef[i] < es[i] && (!regimeAt || reg === 'DOWN')) pending[sym] = 'SHORT';
       }
     }
     if (t >= o.tradeFrom) equity.push({ t, equity: markEquity() });
   }
 
   return {
-    name: futures ? 'Trend 4h — futures long+short' : 'Trend 4h — spot long only',
+    name: o.name || (futures ? 'Trend 4h — futures long+short' : 'Trend 4h — spot long only'),
     trades, equity, fees, funding: fundingPaid, openAtEnd: Object.keys(pos).length, startEquity: o.startEquity,
   };
 }

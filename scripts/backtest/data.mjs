@@ -6,7 +6,7 @@ import axios from 'axios';
 const CACHE = path.resolve(process.cwd(), '.cache/backtest');
 const SPOT  = 'https://api.binance.com/api/v3/klines';
 const FUND  = 'https://fapi.binance.com/fapi/v1/fundingRate';
-const MS = { '5m': 300_000, '1h': 3_600_000, '4h': 14_400_000 };
+const MS = { '5m': 300_000, '15m': 900_000, '1h': 3_600_000, '4h': 14_400_000 };
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(CACHE, { recursive: true });

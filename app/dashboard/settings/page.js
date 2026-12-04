@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { Settings2, Save, RefreshCw, Wallet, TrendingUp, TrendingDown, Shield, Plus, X, Activity, ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { Settings2, Save, RefreshCw, Wallet, TrendingUp, TrendingDown, Shield, Plus, X, Activity, ChevronDown, SlidersHorizontal, Sparkles } from 'lucide-react';
 import SymbolSearch from '@/components/SymbolSearch';
 import { AccountModeCard } from '@/components/DemoBanner';
 import { riskRewardError } from '@/lib/marketSettings';
@@ -8,6 +8,7 @@ import { riskRewardError } from '@/lib/marketSettings';
 /** Unsafe stop loss / take profit pairs in the form — same rule the bot and the API use. */
 function riskProblems(form) {
   const out = [];
+  if (form.smart?.enabled) return out;      // Smart Auto picks safe values itself
   if (form.spotEnabled !== false && form.useStopLoss !== false) {
     const sl = form.stopLossPercent, tp = form.takeProfitPercent;
     const e = riskRewardError(sl, tp, 'Spot stop loss');
@@ -60,6 +61,88 @@ function Switch({ on, onClick, color = '#2563eb', label }) {
       </div>
       <span className="text-sm font-semibold" style={{ color: on ? color : '#94a3b8' }}>{label}</span>
     </button>
+  );
+}
+
+const RISK_INFO = {
+  safe:       { label: 'Safe',       hint: 'A stop-out loses at most 0.5% of the amount · max 4 coins open' },
+  balanced:   { label: 'Balanced',   hint: 'A stop-out loses at most 1% of the amount · max 4 coins open' },
+  aggressive: { label: 'Aggressive', hint: 'A stop-out loses at most 1.5% of the amount · max 4 coins open' },
+};
+const STATE_DOT = { holding: 'bg-emerald-500', bought: 'bg-emerald-500', waiting: 'bg-slate-300', blocked: 'bg-amber-500', error: 'bg-red-500' };
+
+/** Smart Auto — the user picks a risk level and an amount, the engine decides the rest (lib/smartAuto.js). */
+function SmartAutoCard({ form, setForm }) {
+  const sm = { enabled: false, risk: 'balanced', capital: 500, ...(form.smart || {}) };
+  const setS = (k, v) => setForm(f => ({ ...f, smart: { ...sm, ...(f.smart || {}), [k]: v } }));
+  const plan = sm.plan?.items?.length ? sm.plan : null;
+  return (
+    <div className={`card glow-border p-5 mb-5 ${sm.enabled ? 'ring-2 ring-violet-400' : ''}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
+            <Sparkles size={16} className="text-violet-500" /> Let AI handle it — Smart Auto
+          </div>
+          <p className="mt-0.5 text-xs text-slate-500">
+            You choose the risk level and amount. The bot decides when to buy, how much, and when to sell — using a daily trend strategy.
+          </p>
+        </div>
+        <Switch on={sm.enabled} onClick={() => setS('enabled', !sm.enabled)} color="#7c3aed" label={sm.enabled ? 'ON' : 'OFF'} />
+      </div>
+
+      {sm.enabled && (
+        <div className="mt-4 space-y-4">
+          <div>
+            <div className="mb-1.5 text-xs font-semibold text-slate-600">Risk level</div>
+            <div className="inline-flex flex-wrap rounded-lg bg-slate-100 p-1">
+              {Object.entries(RISK_INFO).map(([k, v]) => (
+                <button key={k} onClick={() => setS('risk', k)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-bold ${sm.risk === k ? 'bg-white text-violet-700 shadow' : 'text-slate-500'}`}>
+                  {v.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">{RISK_INFO[sm.risk]?.hint}</p>
+          </div>
+          <div>
+            <div className="mb-1.5 text-xs font-semibold text-slate-600">Amount the bot may use (USDT)</div>
+            <input type="number" min="200" step="1" value={sm.capital} onChange={e => setS('capital', e.target.value)}
+              className="input py-1.5 font-mono text-sm" style={{ maxWidth: 160 }} />
+            <p className="mt-1 text-[11px] text-slate-400">Minimum $200. Trade sizes are worked out from this amount; the bot never uses more than it.</p>
+          </div>
+
+          <div className="rounded-lg bg-violet-50 px-3 py-2.5 text-xs text-violet-800">
+            <div className="font-semibold">What the bot is doing now</div>
+            {plan ? (
+              <>
+                <p className="mt-1 font-medium">
+                  Market (BTC): {plan.btcUp ? '🟢 uptrend — buying allowed' : '🔴 downtrend — staying in cash'}
+                </p>
+                <ul className="mt-1 space-y-0.5">
+                  {plan.items.map(i => (
+                    <li key={i.symbol} className="flex items-start gap-1.5 break-words">
+                      <span className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${STATE_DOT[i.state] || 'bg-slate-300'}`} />
+                      <span>{i.why}</span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="mt-1 text-violet-600">Press Save — the plan appears here after the bot&apos;s next tick (about a minute).</p>
+            )}
+            {plan && <p className="mt-1 text-[10px] text-violet-500">Updated {new Date(plan.at).toLocaleTimeString()}</p>}
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-slate-400">
+            <strong className="text-slate-500">How it works:</strong> buys BTC, ETH, SOL, BNB or XRP only when the coin closes above its 20-day high,
+            its trend is up, and BTC is in an uptrend. A trailing stop follows the price up and sells when it turns down — there is no fixed take-profit.
+            In a falling market it stays in cash. <strong className="text-slate-500">Trades are rare — often 1–2 a month</strong>, sometimes none for weeks.
+            Spot only. The manual Spot / Futures settings below are not used while Smart Auto is ON.
+            It limits risk — it does not guarantee profit.
+          </p>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -205,12 +288,12 @@ export default function SettingsPage() {
     setBalLoading(false);
   }
 
-  async function save() {
+  async function save(body = form) {
     setSaving(true); setError('');
     const res  = await fetch('/api/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(form),
+      body: JSON.stringify(body),
     });
     const data = await res.json();
     setSaving(false);
@@ -262,7 +345,7 @@ export default function SettingsPage() {
           </h1>
           <p className="text-slate-500 mt-0.5 text-xs lg:text-sm">Configure trading pair, risk, and bot behavior</p>
         </div>
-        <button onClick={save} disabled={saving}
+        <button onClick={() => save()} disabled={saving}
           className="btn-primary flex items-center gap-2 py-2 px-4 text-sm">
           {saving ? <RefreshCw size={14} className="animate-spin" /> : <Save size={14} />}
           {saved ? 'Saved!' : 'Save'}
@@ -276,6 +359,11 @@ export default function SettingsPage() {
             {problems.map(p => <li key={p}>{p}</li>)}
           </ul>
           <p className="mt-1.5 text-xs text-red-500">Rule: stop loss at most 5%, and take profit at least equal to stop loss. Fix the values below and press Save. Open trades are not affected.</p>
+          <button onClick={() => save({ ...form, smart: { ...(form.smart || {}), enabled: true, risk: form.smart?.risk || 'balanced', capital: Math.max(Number(form.smart?.capital) || 0, 500) } })}
+            disabled={saving}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-50">
+            <Sparkles size={12} /> Let AI handle it (Smart Auto)
+          </button>
         </div>
       )}
 
@@ -324,11 +412,13 @@ export default function SettingsPage() {
 
       <AccountModeCard />
 
+      <SmartAutoCard form={form} setForm={setForm} />
+
       {/* Market tabs — Spot and Futures have separate configs and can run together */}
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <div className="inline-flex rounded-lg bg-slate-100 p-1">
           {[['spot', 'Spot'], ['futures', 'Futures']].map(([val, label]) => {
-            const on = val === 'spot' ? form.spotEnabled !== false : !!form.futures?.enabled;
+            const on = !form.smart?.enabled && (val === 'spot' ? form.spotEnabled !== false : !!form.futures?.enabled);
             return (
               <button key={val} onClick={() => setTab(val)}
                 className="flex items-center gap-2 px-4 py-1.5 rounded-md text-sm font-semibold transition-all"
@@ -339,14 +429,16 @@ export default function SettingsPage() {
                 }}>
                 {label}
                 <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${on ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'}`}>
-                  {on ? 'ON' : 'OFF'}
+                  {form.smart?.enabled ? 'PAUSED' : on ? 'ON' : 'OFF'}
                 </span>
               </button>
             );
           })}
         </div>
         <span className="text-xs text-slate-500">
-          {form.spotEnabled === false && !form.futures?.enabled
+          {form.smart?.enabled
+            ? '🤖 Smart Auto is ON — these manual settings are saved but not used.'
+            : form.spotEnabled === false && !form.futures?.enabled
             ? '⚠ Both are OFF — the bot will not open new trades.'
             : 'Each market has its own settings. When both are ON the bot trades both.'}
         </span>
