@@ -22,8 +22,8 @@ export async function POST(req) {
     return NextResponse.json({ error: 'Side must be BUY or SELL' }, { status: 400 });
   if (!usdtMargin || usdtMargin < 5)
     return NextResponse.json({ error: 'Minimum margin is $5' }, { status: 400 });
-  if (!Number.isInteger(Number(leverage)) || leverage < 1 || leverage > 125)
-    return NextResponse.json({ error: 'Leverage must be 1–125' }, { status: 400 });
+  if (!Number.isInteger(Number(leverage)) || leverage < 1 || leverage > fx.MAX_FUTURES_LEVERAGE)
+    return NextResponse.json({ error: `Leverage must be 1–${fx.MAX_FUTURES_LEVERAGE}x` }, { status: 400 });
   if (stopLossPercent !== undefined && (stopLossPercent < 0.1 || stopLossPercent > 50))
     return NextResponse.json({ error: 'Stop loss must be 0.1–50%' }, { status: 400 });
   if (takeProfitPercent !== undefined && (takeProfitPercent < 0.1 || takeProfitPercent > 500))

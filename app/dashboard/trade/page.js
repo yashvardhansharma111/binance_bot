@@ -1,9 +1,12 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { Activity, RefreshCw, TrendingUp, TrendingDown, LogOut, CheckCircle2, AlertTriangle } from 'lucide-react';
+import QuickTrade from '@/components/QuickTrade';
 import { fetchLivePrices as getLivePrices, priceKey, unrealized, sideBadge, marketBadge } from '@/lib/tradeDisplay';
 
 export default function TradePage() {
+  const [balances, setBalances] = useState(null);
+  useEffect(() => { fetch('/api/balance').then(r => (r.ok ? r.json() : null)).then(setBalances).catch(() => {}); }, []);
   const [trades,      setTrades]      = useState([]);
   const [livePrices,  setLivePrices]  = useState({});
   const [loading,     setLoading]     = useState(true);
@@ -65,6 +68,11 @@ export default function TradePage() {
         <button onClick={load} className="btn-outline py-2 px-4 flex items-center gap-2 text-sm">
           <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
         </button>
+      </div>
+
+      {/* Place a trade: spot BUY/SELL or futures LONG/SHORT (positions are listed below) */}
+      <div className="mb-6">
+        <QuickTrade balances={balances} onTradeComplete={load} showPositions={false} />
       </div>
 
       {exitError && (
@@ -142,13 +150,13 @@ export default function TradePage() {
                       {t.stopLoss && (
                         <div>
                           <span className="text-slate-400 block">Stop Loss</span>
-                          <span className="font-mono text-red-500">${t.stopLoss}</span>
+                          <span className="font-mono text-red-500">${Number(Number(t.stopLoss).toPrecision(6))}</span>
                         </div>
                       )}
                       {t.takeProfit && (
                         <div>
                           <span className="text-slate-400 block">Take Profit</span>
-                          <span className="font-mono text-emerald-600">${t.takeProfit}</span>
+                          <span className="font-mono text-emerald-600">${Number(Number(t.takeProfit).toPrecision(6))}</span>
                         </div>
                       )}
                     </div>

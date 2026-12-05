@@ -1346,20 +1346,18 @@ export default function AdminPage() {
                   return (
                     <div
                       key={s.symbol}
-                      className="rounded-xl border p-3 flex items-center justify-between gap-2 transition-all"
-                      style={{
-                        background: s.isEnabled ? '#f0fdf4' : '#f8fafc',
-                        borderColor: s.isEnabled ? '#86efac' : '#e2e8f0',
-                      }}>
+                      // Theme classes (not inline hex) so the card follows light/dark mode.
+                      className={`rounded-xl border p-3 flex items-center justify-between gap-2 transition-all ${
+                        s.isEnabled ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50 opacity-70'}`}>
                       <div className="min-w-0">
                         <div className="font-bold text-sm text-slate-800 truncate">{coin}</div>
-                        <div className="text-[10px] text-slate-400">USDT</div>
+                        <div className="text-[10px] text-slate-500">USDT · {s.isEnabled ? 'on' : 'off'}</div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <button
                           onClick={() => toggleSymbol(s.symbol, s.isEnabled)}
                           title={s.isEnabled ? 'Disable' : 'Enable'}
-                          className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-white"
+                          className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-slate-100"
                           style={{ color: s.isEnabled ? '#16a34a' : '#94a3b8' }}>
                           {s.isEnabled ? <Eye size={13} /> : <EyeOff size={13} />}
                         </button>
