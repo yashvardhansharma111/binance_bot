@@ -17,7 +17,7 @@ import { getSentiment, shouldBlock, shouldSellOnSentiment } from '../services/se
 import { canTrade, calcTradeAmount, checkExitConditions } from './risk.js';
 import { openPosition, closePosition } from './executor.js';
 import { manageFuturesPositions, runFuturesEntries } from './futures.js';
-import { spotEnabled, futuresConfig, futuresView, riskRewardError } from '../../lib/marketSettings.js';
+import { spotEnabled, futuresConfig, futuresView, riskRewardError, STOP_OFF_ERROR } from '../../lib/marketSettings.js';
 import { smartOn } from '../../lib/smartAuto.js';
 import { manageSmartTrades, runSmartEntries } from './smartTrend.js';
 import { runChecklist, checklistIndicators, checklistSummary } from './checklist.js';
@@ -67,14 +67,27 @@ function symCfg(settings, sym) {
   };
 }
 
+/**
+ * Did price reach the take profit since the last tick? The bot runs every 5 minutes and only
+ * sees the price at that moment, so a short spike to TP was missed. Checked only when price is
+ * already within 2% of TP and the trade is in profit (keeps API calls low, never sells at a loss).
+ */
+async function tpTouched(trade, price, getCandles) {
+  if (!(trade.takeProfit > 0) || price >= trade.takeProfit) return null;
+  if (price <= trade.price || price < trade.takeProfit * 0.98) return null;
+  const c = await getCandles(trade.symbol, '1m', 7).catch(() => []);
+  const high = Math.max(0, ...c.map(k => k.high || 0));
+  return high >= trade.takeProfit ? high : null;
+}
+
 async function log(userId, level, message, data = null) {
   console.log(`[Bot:${String(userId).slice(-4)}] [${level.toUpperCase()}] ${message}`);
   await BotLog.create({ userId, level, message, data }).catch(() => {});
 }
 
 /**
- * opts.exitsOnly — bot is stopped but the user set a protection stop: only enforce
- * protection stops (lib/positionHealth.js), change nothing else.
+ * opts.exitsOnly — bot is stopped: only enforce protection stops (lib/positionHealth.js) and
+ * take profits that are reached, change nothing else.
  */
 export async function runBotForUser(user, opts = {}) {
   const userId = user._id;
@@ -95,7 +108,8 @@ export async function runBotForUser(user, opts = {}) {
     let keyDoc = null;
     if (!demo) {
       keyDoc = await ApiKey.findOne({ userId, isActive: true });
-      if (!keyDoc) return await log(userId, 'warn', 'No active API key — skipped');
+      // Stopped bots are checked only for exits — do not fill their log with this every 5 minutes.
+      if (!keyDoc) return opts.exitsOnly ? undefined : await log(userId, 'warn', 'No active API key — skipped');
     }
 
     const isTestnet = !demo && keyDoc.accountType === 'testnet';
@@ -142,150 +156,163 @@ export async function runBotForUser(user, opts = {}) {
     const openTrades = await Trade.find({ userId, status: 'open', side: 'BUY', source: { $ne: 'manual' }, market: { $ne: 'futures' }, strategy: { $ne: 'smart-trend' }, ...scope });
 
     for (const openTrade of openTrades) {
-      // Ghost trade guard — order was never filled (qty=0 or price=0)
-      // Auto-close in DB so it stops appearing in Active Trades
-      if (!openTrade.qty || !openTrade.price) {
-        await Trade.findByIdAndUpdate(openTrade._id, {
-          status: 'closed', closedAt: new Date(), profit: 0,
-          reason: 'Ghost trade — order was not filled on exchange (qty/price=0)',
-        });
-        await log(userId, 'warn', `[${openTrade.symbol}] Ghost trade auto-closed (qty=${openTrade.qty} price=${openTrade.price})`);
-        continue;
-      }
-
-      // Repair missing SL/TP on old trades — only set SL if useStopLoss is on
-      if (!opts.exitsOnly && (!openTrade.takeProfit || (!openTrade.stopLoss && settings.useStopLoss !== false))) {
-        const { stopLossPercent, takeProfitPercent } = symCfg(settings, openTrade.symbol);
-        const sl = settings.useStopLoss !== false
-          ? parseFloat((openTrade.price * (1 - stopLossPercent / 100)).toFixed(6))
-          : null;
-        const tp = parseFloat((openTrade.price * (1 + takeProfitPercent / 100)).toFixed(6));
-        await Trade.findByIdAndUpdate(openTrade._id, { stopLoss: sl, takeProfit: tp });
-        openTrade.stopLoss   = sl;
-        openTrade.takeProfit = tp;
-      }
-
-      const tradePrice = await getCurrentPrice(openTrade.symbol);
-
-      // Guard: price fetch returned 0 — network/parse failure on exchange.
-      // Never use $0 for exit decisions; it would false-trigger every stop loss.
-      if (!tradePrice || tradePrice <= 0) {
-        await log(userId, 'warn', `[${openTrade.symbol}] Price fetch returned $0 — skipping exit checks this tick`);
-        continue;
-      }
-
-      // Protection stop the user chose on the dashboard: enforced even when the account's
-      // stop-loss setting is OFF, and even when the bot is stopped (opts.exitsOnly).
-      if (openTrade.forceStop && openTrade.stopLoss && tradePrice <= openTrade.stopLoss) {
-        await log(userId, 'warn', `🛡️ [${openTrade.symbol}] Protection stop hit @ $${tradePrice} (stop $${openTrade.stopLoss}) — selling`);
-        await closePosition(userId, apiKey, apiSecret, openTrade, `Protection stop @ $${tradePrice}`, isTestnet, exchangeName);
-        continue;
-      }
-      if (opts.exitsOnly) continue;
-
-      /* ── Hard max-loss circuit breaker ───────────────────────────────────
-         Runs BEFORE every other exit rule and ignores useStopLoss.
-         Turning off the stop loss was meant to avoid being shaken out by
-         noise — not to hold a position down 25-35% indefinitely, which is
-         exactly what happened through this downtrend. 0 disables it. */
-      const maxLossPct = settings.maxLossPercent ?? 0;   // off unless explicitly set
-      if (maxLossPct > 0) {
-        const lossPct = ((openTrade.price - tradePrice) / openTrade.price) * 100;
-        if (lossPct >= maxLossPct) {
-          await log(userId, 'error',
-            `🛑 [${openTrade.symbol}] MAX LOSS ${lossPct.toFixed(1)}% (limit ${maxLossPct}%) — closing to stop further bleed. ` +
-            `Entry $${openTrade.price} → now $${tradePrice}`
-          );
-          await closePosition(userId, apiKey, apiSecret, openTrade,
-            `Max loss ${lossPct.toFixed(1)}% breached (limit ${maxLossPct}%)`, isTestnet, exchangeName);
+      try {
+        // Ghost trade guard — order was never filled (qty=0 or price=0)
+        // Auto-close in DB so it stops appearing in Active Trades
+        if (!openTrade.qty || !openTrade.price) {
+          await Trade.findByIdAndUpdate(openTrade._id, {
+            status: 'closed', closedAt: new Date(), profit: 0,
+            reason: 'Ghost trade — order was not filled on exchange (qty/price=0)',
+          });
+          await log(userId, 'warn', `[${openTrade.symbol}] Ghost trade auto-closed (qty=${openTrade.qty} price=${openTrade.price})`);
           continue;
         }
-      }
 
-      // Trailing stop takes priority over fixed SL when enabled
-      const trailPct = symCfg(settings, openTrade.symbol).trailingStopPercent;
-      if (trailPct > 0) {
-        const prevHigh    = openTrade.trailingHighPrice || openTrade.price;
-        const newHigh     = Math.max(prevHigh, tradePrice);
-        const trailPrice  = parseFloat((newHigh * (1 - trailPct / 100)).toFixed(6));
-
-        if (newHigh !== prevHigh) {
-          await Trade.findByIdAndUpdate(openTrade._id, { trailingHighPrice: newHigh });
-          openTrade.trailingHighPrice = newHigh;
+        // Repair missing SL/TP on old trades — only set SL if useStopLoss is on
+        if (!opts.exitsOnly && (!openTrade.takeProfit || (!openTrade.stopLoss && settings.useStopLoss !== false))) {
+          const { stopLossPercent, takeProfitPercent } = symCfg(settings, openTrade.symbol);
+          const sl = settings.useStopLoss !== false
+            ? parseFloat((openTrade.price * (1 - stopLossPercent / 100)).toFixed(6))
+            : null;
+          const tp = parseFloat((openTrade.price * (1 + takeProfitPercent / 100)).toFixed(6));
+          await Trade.findByIdAndUpdate(openTrade._id, { stopLoss: sl, takeProfit: tp });
+          openTrade.stopLoss   = sl;
+          openTrade.takeProfit = tp;
         }
 
-        // Only log when something changed or the stop is close. Logging this
-        // every tick for every open trade produced ~290k rows/day and filled
-        // the 512 MB cluster, which blocks writes for the whole app.
-        const nearStop = tradePrice <= trailPrice * 1.01;
-        if (newHigh !== prevHigh || nearStop) {
-          await log(userId, 'info',
-            `[Trailing] ${openTrade.symbol} | High: $${newHigh} | Stop: $${trailPrice} | Now: $${tradePrice}`
-          );
+        const tradePrice = await getCurrentPrice(openTrade.symbol);
+
+        // Guard: price fetch returned 0 — network/parse failure on exchange.
+        // Never use $0 for exit decisions; it would false-trigger every stop loss.
+        if (!tradePrice || tradePrice <= 0) {
+          await log(userId, 'warn', `[${openTrade.symbol}] Price fetch returned $0 — skipping exit checks this tick`);
+          continue;
         }
 
-        if (tradePrice <= trailPrice) {
-          if (settings.useStopLoss === false && tradePrice < openTrade.price) {
-            // Repeats every tick while underwater — throttle to once an hour.
-            const lastNote = openTrade.trailHoldLoggedAt ? new Date(openTrade.trailHoldLoggedAt).getTime() : 0;
-            if (Date.now() - lastNote > 3600000) {
-              await log(userId, 'info', `[Trailing] ${openTrade.symbol} trail hit but SL is OFF and trade is at a loss — holding`);
-              await Trade.findByIdAndUpdate(openTrade._id, { trailHoldLoggedAt: new Date() });
-            }
-          } else {
+        // Protection stop the user chose on the dashboard: enforced even when the account's
+        // stop-loss setting is OFF, and even when the bot is stopped (opts.exitsOnly).
+        if (openTrade.forceStop && openTrade.stopLoss && tradePrice <= openTrade.stopLoss) {
+          await log(userId, 'warn', `🛡️ [${openTrade.symbol}] Protection stop hit @ $${tradePrice} (stop $${openTrade.stopLoss}) — selling`);
+          await closePosition(userId, apiKey, apiSecret, openTrade, `Protection stop @ $${tradePrice}`, isTestnet, exchangeName);
+          continue;
+        }
+        if (opts.exitsOnly) {
+          if (openTrade.takeProfit && tradePrice >= openTrade.takeProfit)
+            await closePosition(userId, apiKey, apiSecret, openTrade, `Take-profit hit @ $${tradePrice} (bot stopped)`, isTestnet, exchangeName);
+          continue;
+        }
+
+        /* ── Hard max-loss circuit breaker ───────────────────────────────────
+           Runs BEFORE every other exit rule and ignores useStopLoss.
+           Turning off the stop loss was meant to avoid being shaken out by
+           noise — not to hold a position down 25-35% indefinitely, which is
+           exactly what happened through this downtrend. 0 disables it. */
+        const maxLossPct = settings.maxLossPercent ?? 0;   // off unless explicitly set
+        if (maxLossPct > 0) {
+          const lossPct = ((openTrade.price - tradePrice) / openTrade.price) * 100;
+          if (lossPct >= maxLossPct) {
+            await log(userId, 'error',
+              `🛑 [${openTrade.symbol}] MAX LOSS ${lossPct.toFixed(1)}% (limit ${maxLossPct}%) — closing to stop further bleed. ` +
+              `Entry $${openTrade.price} → now $${tradePrice}`
+            );
             await closePosition(userId, apiKey, apiSecret, openTrade,
-              `Trailing stop hit — peak $${newHigh} → dropped ${trailPct}% → stop $${trailPrice}`, isTestnet, exchangeName);
+              `Max loss ${lossPct.toFixed(1)}% breached (limit ${maxLossPct}%)`, isTestnet, exchangeName);
             continue;
           }
         }
 
-        // Still check TP even in trailing mode
-        if (openTrade.takeProfit && tradePrice >= openTrade.takeProfit) {
-          await closePosition(userId, apiKey, apiSecret, openTrade,
-            `Take-profit hit @ $${tradePrice}`, isTestnet, exchangeName);
-          continue;
-        }
-      } else {
-        // Pass useStopLoss so existing trades with SL set aren't auto-exited when user disabled SL
-        const exitReason = checkExitConditions(openTrade, tradePrice, settings.useStopLoss !== false);
-        if (exitReason) {
-          await closePosition(userId, apiKey, apiSecret, openTrade, exitReason, isTestnet, exchangeName);
-          continue;
-        }
-      }
+        // Trailing stop takes priority over fixed SL when enabled
+        const trailPct = symCfg(settings, openTrade.symbol).trailingStopPercent;
+        if (trailPct > 0) {
+          const prevHigh    = openTrade.trailingHighPrice || openTrade.price;
+          const newHigh     = Math.max(prevHigh, tradePrice);
+          const trailPrice  = parseFloat((newHigh * (1 - trailPct / 100)).toFixed(6));
 
-      const holdMins = (Date.now() - new Date(openTrade.createdAt).getTime()) / 60000;
+          if (newHigh !== prevHigh) {
+            await Trade.findByIdAndUpdate(openTrade._id, { trailingHighPrice: newHigh });
+            openTrade.trailingHighPrice = newHigh;
+          }
 
-      // Sentiment-driven exit: if Groq says strongly bearish on an open position, close it
-      if (settings.useGroqFilter && holdMins >= 15) {
-        try {
-          const sCan  = await getCandles(openTrade.symbol, timeframe, 120);
-          const sInd  = calculateIndicators(sCan);
-          const sSent = await getSentiment(openTrade.symbol, sInd);
-          // Neutral/bullish readings repeat every tick and say nothing —
-          // only record a reading that is at least leaning bearish.
-          if (sSent.sentiment === 'bearish' || sSent.confidence >= 70) {
+          // Only log when something changed or the stop is close. Logging this
+          // every tick for every open trade produced ~290k rows/day and filled
+          // the 512 MB cluster, which blocks writes for the whole app.
+          const nearStop = tradePrice <= trailPrice * 1.01;
+          if (newHigh !== prevHigh || nearStop) {
             await log(userId, 'info',
-              `[${openTrade.symbol}] Exit-sentiment: ${sSent.sentiment} (${sSent.confidence}%) — ${sSent.reason}`
+              `[Trailing] ${openTrade.symbol} | High: $${newHigh} | Stop: $${trailPrice} | Now: $${tradePrice}`
             );
           }
-          if (shouldSellOnSentiment(sSent)) {
-            // When SL is off, don't exit on sentiment if trade is at a loss
+
+          if (tradePrice <= trailPrice) {
             if (settings.useStopLoss === false && tradePrice < openTrade.price) {
-              await log(userId, 'info', `[${openTrade.symbol}] Bearish sentiment exit skipped — SL is OFF and trade is at a loss`);
+              // Repeats every tick while underwater — throttle to once an hour.
+              const lastNote = openTrade.trailHoldLoggedAt ? new Date(openTrade.trailHoldLoggedAt).getTime() : 0;
+              if (Date.now() - lastNote > 3600000) {
+                await log(userId, 'info', `[Trailing] ${openTrade.symbol} trail hit but SL is OFF and trade is at a loss — holding`);
+                await Trade.findByIdAndUpdate(openTrade._id, { trailHoldLoggedAt: new Date() });
+              }
             } else {
               await closePosition(userId, apiKey, apiSecret, openTrade,
-                `Bearish sentiment: ${sSent.reason} (${sSent.confidence}%)`, isTestnet, exchangeName);
+                `Trailing stop hit — peak $${newHigh} → dropped ${trailPct}% → stop $${trailPrice}`, isTestnet, exchangeName);
               continue;
             }
           }
-        } catch { /* sentiment failure is non-fatal */ }
+
+          // Still check TP even in trailing mode
+          if (openTrade.takeProfit && (tradePrice >= openTrade.takeProfit || await tpTouched(openTrade, tradePrice, getCandles))) {
+            await closePosition(userId, apiKey, apiSecret, openTrade,
+              `Take-profit hit @ $${tradePrice}`, isTestnet, exchangeName);
+            continue;
+          }
+        } else {
+          // Pass useStopLoss so existing trades with SL set aren't auto-exited when user disabled SL
+          let exitReason = checkExitConditions(openTrade, tradePrice, settings.useStopLoss !== false);
+          if (!exitReason) {
+            const high = await tpTouched(openTrade, tradePrice, getCandles);
+            if (high) exitReason = `Take-profit touched (high $${high}, TP $${openTrade.takeProfit}) — sold @ $${tradePrice}`;
+          }
+          if (exitReason) {
+            await closePosition(userId, apiKey, apiSecret, openTrade, exitReason, isTestnet, exchangeName);
+            continue;
+          }
+        }
+
+        const holdMins = (Date.now() - new Date(openTrade.createdAt).getTime()) / 60000;
+
+        // Sentiment-driven exit: if Groq says strongly bearish on an open position, close it
+        if (settings.useGroqFilter && holdMins >= 15) {
+          try {
+            const sCan  = await getCandles(openTrade.symbol, timeframe, 120);
+            const sInd  = calculateIndicators(sCan);
+            const sSent = await getSentiment(openTrade.symbol, sInd);
+            // Neutral/bullish readings repeat every tick and say nothing —
+            // only record a reading that is at least leaning bearish.
+            if (sSent.sentiment === 'bearish' || sSent.confidence >= 70) {
+              await log(userId, 'info',
+                `[${openTrade.symbol}] Exit-sentiment: ${sSent.sentiment} (${sSent.confidence}%) — ${sSent.reason}`
+              );
+            }
+            if (shouldSellOnSentiment(sSent)) {
+              // When SL is off, don't exit on sentiment if trade is at a loss
+              if (settings.useStopLoss === false && tradePrice < openTrade.price) {
+                await log(userId, 'info', `[${openTrade.symbol}] Bearish sentiment exit skipped — SL is OFF and trade is at a loss`);
+              } else {
+                await closePosition(userId, apiKey, apiSecret, openTrade,
+                  `Bearish sentiment: ${sSent.reason} (${sSent.confidence}%)`, isTestnet, exchangeName);
+                continue;
+              }
+            }
+          } catch { /* sentiment failure is non-fatal */ }
+        }
+
+
+        await log(userId, 'info',
+          `Holding ${openTrade.symbol} @ $${openTrade.price} for ${holdMins.toFixed(0)}m | Now: $${tradePrice} | SL:$${openTrade.stopLoss} TP:$${openTrade.takeProfit}`
+        );
+      } catch (tradeErr) {
+        // Before: one bad trade threw out of the whole tick, so no later trade ever reached its TP/SL check.
+        await log(userId, 'error', `[${openTrade.symbol}] ❌ Exit check failed: ${tradeErr.message} — other trades continue`);
       }
-
-
-      await log(userId, 'info',
-        `Holding ${openTrade.symbol} @ $${openTrade.price} for ${holdMins.toFixed(0)}m | Now: $${tradePrice} | SL:$${openTrade.stopLoss} TP:$${openTrade.takeProfit}`
-      );
     }
 
     if (opts.exitsOnly) return;
@@ -484,10 +511,11 @@ export async function runBotForUser(user, opts = {}) {
         continue;
       }
 
-      // Unsafe stop loss / take profit (e.g. SL 10% with TP 4%) — no new entries until fixed.
-      if (settings.useStopLoss !== false) {
+      // Unsafe stop loss / take profit (e.g. SL 10% with TP 4%, or SL switched off) — no new entries until fixed.
+      {
         const sc1 = symCfg(settings, sym);
-        const rr = riskRewardError(sc1.stopLossPercent, sc1.takeProfitPercent, 'Spot stop loss');
+        const rr = settings.useStopLoss === false ? STOP_OFF_ERROR
+          : riskRewardError(sc1.stopLossPercent, sc1.takeProfitPercent, 'Spot stop loss');
         if (rr) {
           tickResults.blocked.push(`${sym}(SL/TP)`);
           await log(userId, 'error', `[${sym}] ⛔ BUY skipped — ${rr} (fix it in Settings → Spot)`);

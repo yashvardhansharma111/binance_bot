@@ -3,13 +3,14 @@ import { useEffect, useState } from 'react';
 import { Settings2, Save, RefreshCw, Wallet, TrendingUp, TrendingDown, Shield, Plus, X, Activity, ChevronDown, SlidersHorizontal, Sparkles } from 'lucide-react';
 import SymbolSearch from '@/components/SymbolSearch';
 import { AccountModeCard } from '@/components/DemoBanner';
-import { riskRewardError } from '@/lib/marketSettings';
+import { riskRewardError, STOP_OFF_ERROR } from '@/lib/marketSettings';
 
 /** Unsafe stop loss / take profit pairs in the form — same rule the bot and the API use. */
 function riskProblems(form) {
   const out = [];
   if (form.smart?.enabled) return out;      // Smart Auto picks safe values itself
-  if (form.spotEnabled !== false && form.useStopLoss !== false) {
+  if (form.spotEnabled !== false && form.useStopLoss === false) out.push(STOP_OFF_ERROR);
+  else if (form.spotEnabled !== false) {
     const sl = form.stopLossPercent, tp = form.takeProfitPercent;
     const e = riskRewardError(sl, tp, 'Spot stop loss');
     if (e) out.push(e);
