@@ -10,6 +10,7 @@ import {
 import ProtectPositionsCard from '@/components/ProtectPositionsCard';
 import QuickTrade from '@/components/QuickTrade';
 import PnlSplitCard from '@/components/PnlSplitCard';
+import BotAlerts from '@/components/BotAlerts';
 import { motion } from 'motion/react';
 
 // Shared entrance for dashboard blocks — staggered by `i`.
@@ -207,6 +208,9 @@ export default function DashboardPage() {
           <span className="text-xs text-amber-600 font-semibold shrink-0">Add now →</span>
         </a>
       )}
+
+      {/* Bot ON but paused by its settings / exchange rejecting the API key */}
+      <BotAlerts />
 
       {/* Open positions without a working stop-loss — the user decides */}
       <ProtectPositionsCard />

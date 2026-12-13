@@ -4,24 +4,14 @@ import Trade from '@/lib/models/Trade';
 import BotLog from '@/lib/models/BotLog';
 import BotSettings from '@/lib/models/BotSettings';
 import { getAdmin } from '@/lib/adminBots';
-import { riskRewardError, futuresConfig, STOP_OFF_ERROR } from '@/lib/marketSettings';
+import { botBlockReason } from '@/lib/marketSettings';
 import { isUnprotected, spotPrices } from '@/lib/positionHealth';
 import { sendPush } from '@/lib/fcm';
 
 export const dynamic = 'force-dynamic';
 
 /** Why this user's manual config blocks the bot (null = fine or Smart Auto on). */
-function unsafeReason(s) {
-  if (s.smart?.enabled) return null;
-  if (s.spotEnabled !== false && s.useStopLoss === false) return STOP_OFF_ERROR;
-  if (s.spotEnabled !== false) {
-    const e = riskRewardError(s.stopLossPercent ?? 2, s.takeProfitPercent ?? 4, 'Spot stop loss');
-    if (e) return e;
-  }
-  const f = futuresConfig(s);
-  if (f.enabled) return riskRewardError(f.stopLossPercent, f.takeProfitPercent, 'Futures stop loss');
-  return null;
-}
+const unsafeReason = botBlockReason;
 
 async function health() {
   const [settings, open, prices] = await Promise.all([

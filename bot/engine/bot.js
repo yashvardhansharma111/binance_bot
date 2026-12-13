@@ -315,6 +315,23 @@ export async function runBotForUser(user, opts = {}) {
       }
     }
 
+    // 2b. Manual trades: only the stop loss / take profit the user set in Quick Trade.
+    //     Runs whether or not the bot is started (opts.exitsOnly too).
+    const manualStops = await Trade.find({ userId, status: 'open', side: 'BUY', source: 'manual', market: { $ne: 'futures' }, enforceStops: true, ...scope });
+    for (const t of manualStops) {
+      try {
+        const p = await getCurrentPrice(t.symbol);
+        if (!(p > 0)) continue;
+        const why = t.stopLoss && p <= t.stopLoss ? `Your stop loss @ $${p} (stop $${t.stopLoss})`
+          : t.takeProfit && p >= t.takeProfit ? `Your take profit @ $${p} (TP $${t.takeProfit})` : null;
+        if (!why) continue;
+        await log(userId, 'info', `[${t.symbol}] Manual trade — ${why} — selling`);
+        await closePosition(userId, apiKey, apiSecret, t, why, isTestnet, exchangeName);
+      } catch (e) {
+        await log(userId, 'error', `[${t.symbol}] ❌ Manual SL/TP check failed: ${e.message}`);
+      }
+    }
+
     if (opts.exitsOnly) return;
 
     // 3a. Smart Auto positions — trailing stop, every tick, even after Smart Auto is switched off.

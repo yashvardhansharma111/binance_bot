@@ -39,7 +39,10 @@ async function tick() {
     const users = await User.find({ botActive: true, status: 'active' });
     // Users whose bot is stopped: still enforce protection stops and reached take profits, nothing else.
     const activeIds = new Set(users.map(u => String(u._id)));
-    const protectedIds = (await Trade.distinct('userId', { status: 'open', side: 'BUY', source: { $ne: 'manual' }, market: { $ne: 'futures' }, $or: [{ forceStop: true }, { takeProfit: { $gt: 0 } }] })).filter(id => !activeIds.has(String(id)));
+    const protectedIds = (await Trade.distinct('userId', { status: 'open', side: 'BUY', market: { $ne: 'futures' }, $or: [
+      { source: { $ne: 'manual' }, $or: [{ forceStop: true }, { takeProfit: { $gt: 0 } }] },
+      { source: 'manual', enforceStops: true },
+    ] })).filter(id => !activeIds.has(String(id)));
     const idle = protectedIds.length ? await User.find({ _id: { $in: protectedIds } }) : [];
     for (let i = 0; i < idle.length; i += CONCURRENCY) await runBatch(idle.slice(i, i + CONCURRENCY), { exitsOnly: true });
     if (idle.length) console.log(`[Cron] Protection stops / take profits checked for ${idle.length} stopped bot(s)`);

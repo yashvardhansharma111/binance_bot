@@ -89,6 +89,7 @@ export async function POST(req) {
       orderId:    order.orderId,
       status:     side === 'BUY' ? 'open' : 'closed',
       source:     'manual',
+      enforceStops: side === 'BUY' && !!(sl || tp),
       demo,
       virtualAccount: vkind,
       reason:     demo ? `Manual trade (${vkind})` : 'Manual trade',
