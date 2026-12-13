@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import ProtectPositionsCard from '@/components/ProtectPositionsCard';
 import QuickTrade from '@/components/QuickTrade';
+import PnlSplitCard from '@/components/PnlSplitCard';
 import { motion } from 'motion/react';
 
 // Shared entrance for dashboard blocks — staggered by `i`.
@@ -68,6 +69,7 @@ export default function DashboardPage() {
   const [balLoading, setBalLoading] = useState(false);
   const [loading,    setLoading]    = useState(true);
   const [botLoading, setBotLoading] = useState(false);
+  const [pnl,        setPnl]        = useState(null);
 
   async function loadData() {
     setLoading(true);
@@ -103,6 +105,7 @@ export default function DashboardPage() {
     if (session === undefined) return;
     loadData();
     fetchBalance();
+    fetch('/api/positions/pnl').then(r => (r.ok ? r.json() : null)).then(setPnl).catch(() => {});
   }, [session]);
 
   async function toggleBot() {
@@ -126,7 +129,7 @@ export default function DashboardPage() {
     });
   }
 
-  const totalProfit = trades.reduce((s, t) => s + (t.profit || 0), 0);
+  const totalProfit = pnl?.realised?.pnl ?? 0;
   const firstName   = session?.user?.name?.split(' ')[0];
 
   if (loading) return (
@@ -232,11 +235,10 @@ export default function DashboardPage() {
         <StatCard
           title="Total Profit"
           value={`${totalProfit >= 0 ? '+' : ''}$${totalProfit.toFixed(2)}`}
-          sub="From all trades"
+          sub={pnl ? `${pnl.realised.n} closed trades · open positions not included` : 'Closed trades'}
           icon={TrendingUp}
           iconBg={totalProfit >= 0 ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)'}
           iconColor={totalProfit >= 0 ? '#34d399' : '#f87171'}
-          trend={totalProfit >= 0 ? 5.2 : -1.8}
           index={2}
         />
         <motion.button onClick={copyReferral}
@@ -275,6 +277,8 @@ export default function DashboardPage() {
           </div>
         </motion.button>
       </div>
+
+      <PnlSplitCard data={pnl} />
 
       {/* Exchange Balance */}
       <div className="card p-5 glow-border mb-5">
