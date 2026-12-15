@@ -10,7 +10,7 @@
  * 7. Execute
  */
 import { getExchange, requiresClientSignature } from '../services/exchange.js';
-import { get24hChange } from '../services/binance.js';
+import { get24hChange, getCandles as binanceCandles } from '../services/binance.js';
 import { checkMacroTrend } from '../services/indicators.js';
 import { calculateIndicators, detectSignal } from '../services/indicators.js';
 import { getSentiment, shouldBlock, shouldSellOnSentiment } from '../services/sentiment.js';
@@ -18,7 +18,7 @@ import { canTrade, calcTradeAmount, checkExitConditions } from './risk.js';
 import { openPosition, closePosition } from './executor.js';
 import { manageFuturesPositions, runFuturesEntries } from './futures.js';
 import { spotEnabled, futuresConfig, futuresView, riskRewardError, STOP_OFF_ERROR } from '../../lib/marketSettings.js';
-import { smartOn } from '../../lib/smartAuto.js';
+import { smartOn, closedDaily, btcRegimeUp } from '../../lib/smartAuto.js';
 import { manageSmartTrades, runSmartEntries } from './smartTrend.js';
 import { runChecklist, checklistIndicators, checklistSummary } from './checklist.js';
 import { demoFuturesVenue, tradeScope, virtualKindOf, virtualKey } from '../services/demo.js';
@@ -78,6 +78,22 @@ async function tpTouched(trade, price, getCandles) {
   const c = await getCandles(trade.symbol, '1m', 7).catch(() => []);
   const high = Math.max(0, ...c.map(k => k.high || 0));
   return high >= trade.takeProfit ? high : null;
+}
+
+/**
+ * Bitcoin's daily trend — the same regime rule Smart Auto uses (close above its 100-day EMA).
+ * In a falling market the RSI bot kept buying short bounces that ran into the stop loss
+ * (Dec 2026: BTC 78k → 45k). Shared by every user for an hour; null when it cannot be read.
+ */
+let regimeCache = { at: 0, up: null };
+async function btcDailyUp() {
+  if (Date.now() - regimeCache.at < 3_600_000) return regimeCache.up;
+  try {
+    regimeCache = { at: Date.now(), up: btcRegimeUp(closedDaily(await binanceCandles('BTCUSDT', '1d', 300))) };
+  } catch {
+    regimeCache = { at: Date.now() - 3_300_000, up: regimeCache.up };   // retry in 5 minutes, keep the last answer
+  }
+  return regimeCache.up;
 }
 
 async function log(userId, level, message, data = null) {
@@ -428,6 +444,13 @@ export async function runBotForUser(user, opts = {}) {
       let h1uptrend = true;
 
       {
+        // Guard 0: Bitcoin daily downtrend — no new spot BUYs (exits keep working).
+        if (await btcDailyUp() === false) {
+          tickResults.blocked.push(`${sym}(BTC daily down)`);
+          await log(userId, 'warn', `[${sym}] ⛔ BLOCKED — Bitcoin's daily trend is down (below its 100-day average). No new BUYs until it turns up — Smart Auto uses the same rule.`);
+          continue;
+        }
+
         // Guard 1: 24h market change — block if coin dropped > 2% in last 24h
         change24h = await get24hChange(sym);
         if (change24h < -2) {
